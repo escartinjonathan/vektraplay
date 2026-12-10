@@ -4,7 +4,7 @@
      y, si no hay conexión, usa la copia guardada.
    - Demás archivos (iconos, manifest): primero caché.
    Si cambias iconos o el manifest, sube el número de CACHE_VERSION. */
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 const CACHE = "vektraplay-" + CACHE_VERSION;
 const ARCHIVOS = [
   "./",
@@ -40,7 +40,8 @@ function conTiempoLimite(promesa, ms) {
 async function primeroRed(req) {
   const cache = await caches.open(CACHE);
   try {
-    const resp = await conTiempoLimite(fetch(req), 4000);
+    // no-cache: siempre pregunta al servidor si hay versión nueva (el caché HTTP de GitHub Pages dura 10 min)
+    const resp = await conTiempoLimite(fetch(req, { cache: "no-cache" }), 4000);
     if (resp && resp.ok) cache.put("./index.html", resp.clone());
     return resp;
   } catch (e) {

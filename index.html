@@ -109,7 +109,8 @@ const STORAGE_KEY = "vektraplay_db";
 const DB_VACIA = { clientes: [], paneles: [], pagos: [], _seq: 1, _v: 3 };
 const PLAZOS = [1, 3, 6, 12];
 const PRECIOS_RAPIDOS = [150, 250, 675, 1200, 2160];
-const DIAS_AVISO = 3;
+const DIAS_AVISO = 3;        // ventana del dashboard y del estado "Próx. a vencer"
+const DIAS_RECORDATORIO = 1;  // días de anticipación del recordatorio en el calendario
 
 /* ---------------- Utilidades ---------------- */
 function esc(s) {
@@ -351,7 +352,7 @@ function confirmarRenovacion(form) {
 
 /* ---- Recordatorio en calendario (3 días antes del vencimiento) ---- */
 function datosRecordatorio(c) {
-  let fecha = sumarDias(c.fecha_vencimiento, -DIAS_AVISO);
+  let fecha = sumarDias(c.fecha_vencimiento, -DIAS_RECORDATORIO);
   const ajustado = fecha < hoyStr(); // si ya faltan menos de 3 días, se crea para hoy
   if (ajustado) fecha = hoyStr();
   const titulo = `Renovar a ${c.nombre} - vence ${fechaLarga(c.fecha_vencimiento)}`;
@@ -745,8 +746,8 @@ function renderModal() {
     const r = datosRecordatorio(cliente);
     return modalShell(`Recordatorio - ${esc(cliente.nombre)}`, `
       <div class="space-y-3">
-        <p class="text-sm">Se creará un recordatorio el <strong>${fechaLarga(r.fecha)}</strong> a las 9:00 am, ${DIAS_AVISO} días antes del vencimiento (${fechaLarga(cliente.fecha_vencimiento)}).</p>
-        ${r.ajustado ? `<p class="text-xs text-amber-700">Faltan menos de ${DIAS_AVISO} días, así que el recordatorio queda para hoy.</p>` : ""}
+        <p class="text-sm">Se creará un recordatorio el <strong>${fechaLarga(r.fecha)}</strong> a las 9:00 am, ${DIAS_RECORDATORIO === 1 ? "1 día" : DIAS_RECORDATORIO + " días"} antes del vencimiento (${fechaLarga(cliente.fecha_vencimiento)}).</p>
+        ${r.ajustado ? `<p class="text-xs text-amber-700">El servicio vence hoy o ya venció, así que el recordatorio queda para hoy.</p>` : ""}
         <div class="grid gap-2 pt-1">
           <a href="${esc(r.urlGoogle)}" target="_blank" rel="noopener" class="btn-brand text-center px-4 py-2 rounded-lg text-sm font-semibold">📅 Agregar a Google Calendar</a>
           <button type="button" onclick="descargarICS(${cliente.id})" class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">⬇ Descargar archivo .ics (Apple Calendar y otros)</button>
