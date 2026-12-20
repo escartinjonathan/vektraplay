@@ -109,8 +109,9 @@ const STORAGE_KEY = "vektraplay_db";
 const DB_VACIA = { clientes: [], paneles: [], pagos: [], _seq: 1, _v: 3 };
 const PLAZOS = [1, 3, 6, 12];
 const PRECIOS_RAPIDOS = [150, 250, 675, 1200, 2160];
-const DIAS_AVISO = 3;        // ventana del dashboard y del estado "Próx. a vencer"
-const DIAS_RECORDATORIO = 1;  // días de anticipación del recordatorio en el calendario
+const DIAS_AVISO = 3;         // ventana de la etiqueta "Próx. a vencer" en la lista de clientes
+const DIAS_DASHBOARD = 0;     // el dashboard solo muestra a quienes vencen hoy
+const DIAS_RECORDATORIO = 0;  // días de anticipación del recordatorio en el calendario (0 = el mismo día del vencimiento)
 
 /* ---------------- Utilidades ---------------- */
 function esc(s) {
@@ -456,14 +457,14 @@ function importarDatos(input) {
 }
 
 /* ==========================================================================
-   DASHBOARD (solo vencimientos de los próximos 3 días)
+   DASHBOARD (solo clientes que vencen hoy)
    ========================================================================== */
 function calcularResumenDashboard() {
   const conFecha = DB.clientes.filter((c) => c.fecha_vencimiento).map((c) => ({ c, dias: diasRestantes(c.fecha_vencimiento) }));
   return {
     total: DB.clientes.length,
     activos: conFecha.filter((x) => x.dias >= 0).length,
-    porVencer: conFecha.filter((x) => x.dias >= 0 && x.dias <= DIAS_AVISO).sort((a, b) => a.dias - b.dias),
+    porVencer: conFecha.filter((x) => x.dias >= 0 && x.dias <= DIAS_DASHBOARD).sort((a, b) => a.dias - b.dias),
     vencidos: conFecha.filter((x) => x.dias < 0).length,
   };
 }
@@ -483,7 +484,7 @@ function renderDashboard() {
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
         ${tarjetaResumen("👤", "ico-a", "Clientes registrados", r.total)}
         ${tarjetaResumen("✅", "ico-b", "Clientes con servicio vigente", r.activos)}
-        ${tarjetaResumen("⏰", "ico-c", "Vencen en 3 días", r.porVencer.length)}
+        ${tarjetaResumen("⏰", "ico-c", "Vencen hoy", r.porVencer.length)}
       </div>
 
       ${r.vencidos > 0 ? `
@@ -494,11 +495,11 @@ function renderDashboard() {
 
       <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
         <div class="flex items-center gap-2 mb-4">
-          <h3 class="font-semibold">Vencen en los próximos 3 días</h3>
+          <h3 class="font-semibold">Vencen hoy</h3>
           <span class="ml-auto text-xs font-medium px-2 py-1 rounded-full bg-red-100 text-red-700">${r.porVencer.length} cliente(s)</span>
         </div>
         ${r.porVencer.length === 0
-          ? `<p class="text-sm text-gray-400 py-6 text-center">Ningún cliente vence en los próximos 3 días 🎉</p>`
+          ? `<p class="text-sm text-gray-400 py-6 text-center">Ningún cliente vence hoy 🎉</p>`
           : `<div class="space-y-2">
               ${r.porVencer.map(({ c, dias }) => `
                 <div class="flex items-center justify-between border border-gray-100 rounded-lg px-3 py-2 text-sm">
@@ -746,8 +747,8 @@ function renderModal() {
     const r = datosRecordatorio(cliente);
     return modalShell(`Recordatorio - ${esc(cliente.nombre)}`, `
       <div class="space-y-3">
-        <p class="text-sm">Se creará un recordatorio el <strong>${fechaLarga(r.fecha)}</strong> a las 9:00 am, ${DIAS_RECORDATORIO === 1 ? "1 día" : DIAS_RECORDATORIO + " días"} antes del vencimiento (${fechaLarga(cliente.fecha_vencimiento)}).</p>
-        ${r.ajustado ? `<p class="text-xs text-amber-700">El servicio vence hoy o ya venció, así que el recordatorio queda para hoy.</p>` : ""}
+        <p class="text-sm">Se creará un recordatorio el <strong>${fechaLarga(r.fecha)}</strong> a las 9:00 am, ${DIAS_RECORDATORIO === 0 ? "el mismo día del vencimiento" : DIAS_RECORDATORIO === 1 ? "1 día antes del vencimiento" : DIAS_RECORDATORIO + " días antes del vencimiento"} (${fechaLarga(cliente.fecha_vencimiento)}).</p>
+        ${r.ajustado ? `<p class="text-xs text-amber-700">El servicio ya venció, así que el recordatorio queda para hoy.</p>` : ""}
         <div class="grid gap-2 pt-1">
           <a href="${esc(r.urlGoogle)}" target="_blank" rel="noopener" class="btn-brand text-center px-4 py-2 rounded-lg text-sm font-semibold">📅 Agregar a Google Calendar</a>
           <button type="button" onclick="descargarICS(${cliente.id})" class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">⬇ Descargar archivo .ics (Apple Calendar y otros)</button>
