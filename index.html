@@ -50,6 +50,11 @@
   .link-wa{ color:#25D366; }
   .btn-wa{ background:#25D366; color:#06210f; box-shadow:0 4px 18px rgba(37,211,102,.25); transition:filter .15s; }
   .btn-wa:hover{ filter:brightness(1.08); }
+  .toast{ position:fixed; left:50%; bottom:24px; transform:translateX(-50%); max-width:90vw; z-index:100;
+          background:#0E1327; border:1px solid var(--cyan); color:var(--text); padding:.7rem 1rem; border-radius:.75rem;
+          font-size:.875rem; box-shadow:0 8px 30px rgba(0,0,0,.5); transition:opacity .4s; }
+  .toast-error{ border-color:var(--magenta); }
+  .toast-fuera{ opacity:0; }
   .ico-a{ background:linear-gradient(135deg,#00F0FF,#0055FF); }
   .ico-b{ background:linear-gradient(135deg,#0055FF,#7000FF); }
   .ico-c{ background:linear-gradient(135deg,#7000FF,#FF007A); }
@@ -109,7 +114,7 @@ const LOGO_DATA_URI = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAJYAAACECAY
    ========================================================================== */
 
 const STORAGE_KEY = "vektraplay_db";
-const DB_VACIA = { clientes: [], paneles: [], pagos: [], _seq: 1, _v: 3 };
+const DB_VACIA = { clientes: [], paneles: [], pagos: [], ajustes: {}, gcal_borrar: [], _seq: 1, _v: 3 };
 const PLAZOS = [1, 3, 6, 12];
 const PRECIOS_RAPIDOS = [150, 250, 675, 1200, 2160];
 const DIAS_AVISO = 3;         // ventana de la etiqueta "Próx. a vencer" en la lista de clientes
@@ -255,7 +260,7 @@ let modalActivo = null; // { tipo, id }
 let eventoInstalar = null; // evento "beforeinstallprompt" (Chrome/Android/Edge): habilita el botón "Instalar app"
 
 function cambiarVista(v) { vistaActual = v; render(); }
-function abrirModal(tipo, id = null) { modalActivo = { tipo, id }; render(); }
+function abrirModal(tipo, id = null) { modalActivo = { tipo, id }; render(); if (tipo === "ajustes") cargarGIS().catch(() => {}); }
 function cerrarModal() { modalActivo = null; render(); }
 
 /* ==========================================================================
@@ -287,15 +292,18 @@ function guardarCliente(form) {
     return alert("Completa nombre, usuario, código de activación y fecha de vencimiento.");
   }
   const panelNuevo = data.panel_id ? panelDe(data.panel_id) : null;
+  let idAfectado = null;
 
   if (esNuevo) {
     if (panelNuevo && creditosDisponibles(panelNuevo) < data.plazo_meses) {
       return alert(`El panel "${panelNuevo.nombre_proveedor}" solo tiene ${creditosDisponibles(panelNuevo)} crédito(s) y se necesitan ${data.plazo_meses}.`);
     }
     if (panelNuevo) panelNuevo.creditos_usados = (panelNuevo.creditos_usados || 0) + data.plazo_meses;
-    DB.clientes.push({ id: siguienteId(), ...data, creditos_consumidos: panelNuevo ? data.plazo_meses : 0, creado_en: new Date().toISOString() });
+    idAfectado = siguienteId();
+    DB.clientes.push({ id: idAfectado, ...data, creditos_consumidos: panelNuevo ? data.plazo_meses : 0, creado_en: new Date().toISOString() });
   } else {
     const c = DB.clientes.find((x) => x.id == f._id.value);
+    idAfectado = c.id;
     if (data.panel_id !== (c.panel_id || null)) {
       // Cambio de panel: se devuelven los créditos del panel anterior y se descuentan del nuevo
       if (panelNuevo && creditosDisponibles(panelNuevo) < data.plazo_meses) {
@@ -308,14 +316,17 @@ function guardarCliente(form) {
     }
     Object.assign(c, data);
   }
-  guardarDB(); cerrarModal();
+  guardarDB(); finalizarCambioCliente(idAfectado, esNuevo ? "alta" : "edicion");
 }
 
 function eliminarCliente(id) {
   if (!confirm("¿Eliminar este cliente y su historial de pagos?\n\nLos créditos ya consumidos del panel no se devuelven (puedes ajustarlos en Paneles IPTV).")) return;
+  const eliminado = DB.clientes.find((c) => c.id === id);
+  if (eliminado && eliminado.gcal_event_id) (DB.gcal_borrar = DB.gcal_borrar || []).push(eliminado.gcal_event_id);
   DB.clientes = DB.clientes.filter((c) => c.id !== id);
   DB.pagos = DB.pagos.filter((p) => p.cliente_id !== id);
   guardarDB(); render();
+  if (gcalConfigurado() && (DB.gcal_borrar || []).length) sincronizarCalendario({ interactivo: true });
 }
 
 /* ---- Cambio rápido de fecha de vencimiento (clientes que se atrasan) ---- */
@@ -324,7 +335,7 @@ function guardarFechaRapida(form) {
   const nueva = form.elements.nueva_fecha.value;
   if (!c || !nueva) return alert("Selecciona una fecha válida.");
   c.fecha_vencimiento = nueva;
-  guardarDB(); cerrarModal();
+  guardarDB(); finalizarCambioCliente(c.id, "fecha");
 }
 
 /* ---- Renovación (registra el pago y extiende el vencimiento) ---- */
@@ -352,7 +363,7 @@ function confirmarRenovacion(form) {
   if (monto > 0) c.monto_plan = monto; // el plan del cliente queda como el último renovado
   c.fecha_vencimiento = f.nuevo_venc.value;
   DB.pagos.push({ id: siguienteId(), cliente_id: c.id, monto, meses, fecha_pago: hoyStr() });
-  guardarDB(); cerrarModal();
+  guardarDB(); finalizarCambioCliente(c.id, "renovacion");
 }
 
 /* ---- Recordatorio en calendario (3 días antes del vencimiento) ---- */
@@ -801,6 +812,26 @@ function renderModal() {
       </div>`);
   }
 
+  if (tipo === "ajustes") {
+    const a = DB.ajustes || {};
+    const conectado = gcalConfigurado();
+    return modalShell("Google Calendar", `
+      <div class="space-y-3">
+        <p class="text-sm">${conectado
+          ? "✅ <strong>Conectado.</strong> Al dar de alta o renovar un cliente, su recordatorio se crea solo en tu calendario (el día del vencimiento, 9:00 am)."
+          : "Sin conectar. Al conectar tu cuenta de Google, el recordatorio de cada cliente se crea solo en tu calendario cuando lo das de alta o lo renuevas."}</p>
+        <label class="text-sm font-medium block">Client ID de Google
+          <input id="gcal_cid" value="${esc(a.gcal_client_id)}" placeholder="123456-abc.apps.googleusercontent.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </label>
+        <p class="text-xs text-gray-400">Se obtiene una sola vez en Google Cloud. La guía paso a paso está en el README.</p>
+        <button type="button" onclick="conectarGoogle()" class="btn-brand w-full px-4 py-3 rounded-lg text-sm font-semibold">${conectado ? "Volver a conectar" : "Guardar y conectar"}</button>
+        ${conectado ? `<div class="grid grid-cols-2 gap-2">
+          <button type="button" onclick="sincronizarManual()" class="px-4 py-2 rounded-lg text-sm border border-gray-200">Sincronizar ahora</button>
+          <button type="button" onclick="desconectarGoogle()" class="px-4 py-2 rounded-lg text-sm border border-gray-200 text-red-500">Desconectar</button>
+        </div>` : ""}
+      </div>`);
+  }
+
   if (tipo === "whatsapp" && cliente) {
     const num = telefonoWhatsApp(cliente.telefono);
     if (!num) {
@@ -835,6 +866,202 @@ function renderModal() {
 }
 
 /* ==========================================================================
+   GOOGLE CALENDAR (recordatorios automáticos)
+   Usa Google Identity Services + la API de Google Calendar con TU propio Client ID.
+   - Alta o renovación de un cliente → se crea/actualiza su recordatorio (día del vencimiento, 9:00 am).
+   - Cambio de fecha → se mueve el recordatorio. Cliente eliminado → se borra.
+   - Sin internet o sin permiso → queda pendiente y aparece el botón "Sincronizar".
+   Si Google no está conectado, tras un alta o renovación se abre el recordatorio manual.
+   ========================================================================== */
+const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.events";
+let gcalToken = null, gcalExpira = 0, gcalTokenClient = null, gcalClientIdUsado = null, gcalEspera = null;
+let sincronizandoCal = false;
+
+function gcalConfigurado() { return !!(DB.ajustes && DB.ajustes.gcal_client_id && DB.ajustes.gcal_conectado); }
+function clientesPendientesCal() {
+  return DB.clientes.filter((c) => c.fecha_vencimiento && c.fecha_vencimiento >= hoyStr() && c.gcal_fecha !== c.fecha_vencimiento);
+}
+function tokenVigente() { return !!(gcalToken && Date.now() < gcalExpira - 60000); }
+
+function mostrarToast(msg, tipo) {
+  const el = document.createElement("div");
+  el.className = "toast" + (tipo === "error" ? " toast-error" : "");
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.classList.add("toast-fuera"), 3800);
+  setTimeout(() => el.remove(), 4300);
+}
+
+function cargarGIS() {
+  if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://accounts.google.com/gsi/client";
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => { s.remove(); reject(new Error("No se pudo cargar Google (¿sin internet?)")); };
+    document.head.appendChild(s);
+  });
+}
+
+async function obtenerTokenGoogle() {
+  if (tokenVigente()) return gcalToken;
+  const clientId = DB.ajustes.gcal_client_id;
+  await cargarGIS();
+  return new Promise((resolve, reject) => {
+    if (!gcalTokenClient || gcalClientIdUsado !== clientId) {
+      gcalTokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: GCAL_SCOPE,
+        callback: (r) => {
+          if (r.error) return gcalEspera && gcalEspera.reject(new Error(r.error_description || r.error));
+          gcalToken = r.access_token;
+          gcalExpira = Date.now() + (Number(r.expires_in) || 3600) * 1000;
+          gcalEspera && gcalEspera.resolve(gcalToken);
+        },
+        error_callback: (e) => gcalEspera && gcalEspera.reject(new Error(e.type || "error")),
+      });
+      gcalClientIdUsado = clientId;
+    }
+    gcalEspera = { resolve, reject };
+    gcalTokenClient.requestAccessToken({ prompt: DB.ajustes.gcal_conectado ? "" : "consent" });
+  });
+}
+
+async function gcalFetch(token, metodo, ruta, cuerpo) {
+  const r = await fetch("https://www.googleapis.com/calendar/v3/" + ruta, {
+    method: metodo,
+    headers: { Authorization: "Bearer " + token, ...(cuerpo ? { "Content-Type": "application/json" } : {}) },
+    body: cuerpo ? JSON.stringify(cuerpo) : undefined,
+  });
+  if (r.status === 401) gcalToken = null; // el token caducó: se pedirá otro en el siguiente intento
+  if (!r.ok) throw Object.assign(new Error("Google respondió " + r.status), { status: r.status });
+  return r.status === 204 ? null : r.json();
+}
+
+function cuerpoEvento(c) {
+  const r = datosRecordatorio(c);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "America/Mexico_City";
+  return {
+    summary: r.titulo,
+    description: r.detalle,
+    start: { dateTime: `${r.fecha}T09:00:00`, timeZone: tz },
+    end: { dateTime: `${r.fecha}T09:30:00`, timeZone: tz },
+    reminders: { useDefault: false, overrides: [{ method: "popup", minutes: 0 }] },
+    extendedProperties: { private: { vektraplay_cliente: String(c.id) } },
+  };
+}
+
+async function sincronizarCliente(token, c) {
+  const cuerpo = cuerpoEvento(c);
+  const base = "calendars/primary/events";
+  if (c.gcal_event_id) {
+    try {
+      await gcalFetch(token, "PUT", `${base}/${c.gcal_event_id}`, cuerpo);
+      c.gcal_fecha = c.fecha_vencimiento;
+      return;
+    } catch (e) {
+      if (e.status !== 404 && e.status !== 410) throw e; // si lo borraron en Google, se crea de nuevo
+    }
+  }
+  const ev = await gcalFetch(token, "POST", base, cuerpo);
+  c.gcal_event_id = ev.id;
+  c.gcal_fecha = c.fecha_vencimiento;
+}
+
+async function sincronizarCalendario({ interactivo = false } = {}) {
+  if (!gcalConfigurado() || sincronizandoCal) return;
+  const pendientes = clientesPendientesCal();
+  const porBorrar = [...(DB.gcal_borrar || [])];
+  if (!pendientes.length && !porBorrar.length) return;
+  if (!interactivo && !tokenVigente()) return; // sin un toque del usuario Google no permite abrir su ventana de permiso
+  sincronizandoCal = true;
+  let hechos = 0, fallos = 0, sinToken = false;
+  try {
+    let token = null;
+    try { token = await obtenerTokenGoogle(); } catch (e) { sinToken = true; console.error(e); }
+    if (token) {
+      for (const c of pendientes) {
+        try { await sincronizarCliente(token, c); hechos++; }
+        catch (e) { fallos++; console.error(e); if (e.status === 401) break; }
+      }
+      for (const id of porBorrar) {
+        try { await gcalFetch(token, "DELETE", `calendars/primary/events/${id}`); }
+        catch (e) { if (e.status !== 404 && e.status !== 410) { fallos++; console.error(e); continue; } }
+        DB.gcal_borrar = DB.gcal_borrar.filter((x) => x !== id);
+      }
+      guardarDB();
+    }
+  } finally {
+    sincronizandoCal = false;
+    if (!modalActivo) render();
+  }
+  if (sinToken) mostrarToast("📅 No se pudo conectar con Google Calendar. Quedó pendiente.", "error");
+  else if (fallos) mostrarToast("📅 Algunos recordatorios no se pudieron enviar. Quedaron pendientes.", "error");
+  else if (hechos) mostrarToast(hechos === 1 ? "📅 Recordatorio guardado en Google Calendar" : `📅 ${hechos} recordatorios guardados en Google Calendar`);
+}
+
+function sincronizarManual() {
+  if (!clientesPendientesCal().length && !(DB.gcal_borrar || []).length) return mostrarToast("📅 Todo está al día en Google Calendar");
+  sincronizarCalendario({ interactivo: true });
+}
+
+// Se llama después de dar de alta, editar, cambiar la fecha o renovar a un cliente
+function finalizarCambioCliente(id, motivo) {
+  const c = DB.clientes.find((x) => x.id === id);
+  if (gcalConfigurado()) {
+    cerrarModal();
+    sincronizarCalendario({ interactivo: true });
+  } else if (c && c.fecha_vencimiento && (motivo === "alta" || motivo === "renovacion")) {
+    abrirModal("recordatorio", id); // sin Google conectado: deja el recordatorio listo para guardarlo con un toque
+  } else {
+    cerrarModal();
+  }
+}
+
+async function conectarGoogle() {
+  const id = (document.getElementById("gcal_cid").value || "").trim();
+  if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) return alert('El Client ID debe verse así: 123456-abc.apps.googleusercontent.com');
+  DB.ajustes = { gcal_client_id: id, gcal_conectado: false };
+  gcalToken = null; gcalTokenClient = null;
+  guardarDB();
+  try {
+    await obtenerTokenGoogle();
+  } catch (e) {
+    return alert("No se pudo conectar con Google: " + e.message + "\n\nRevisa que el Client ID sea correcto, que tu correo esté como usuario de prueba y que el origen de GitHub Pages esté autorizado.");
+  }
+  DB.ajustes.gcal_conectado = true;
+  const existentes = clientesPendientesCal();
+  if (existentes.length && !confirm(`Hay ${existentes.length} cliente(s) con vencimiento próximo.\n\n¿Crear ahora sus recordatorios en Google Calendar?`)) {
+    existentes.forEach((c) => { c.gcal_fecha = c.fecha_vencimiento; }); // se omiten (no se envían)
+  }
+  guardarDB();
+  cerrarModal();
+  mostrarToast("📅 Google Calendar conectado");
+  sincronizarCalendario({ interactivo: true });
+}
+
+function desconectarGoogle() {
+  if (!confirm("¿Desconectar Google Calendar?\n\nLos recordatorios ya creados se quedan en tu calendario.")) return;
+  try { if (gcalToken && window.google && google.accounts) google.accounts.oauth2.revoke(gcalToken, () => {}); } catch (e) { /* sin acción */ }
+  gcalToken = null; gcalTokenClient = null; gcalClientIdUsado = null;
+  DB.ajustes = {};
+  guardarDB(); cerrarModal();
+  mostrarToast("📅 Google Calendar desconectado");
+}
+
+function bannerCalendario() {
+  if (!gcalConfigurado() || sincronizandoCal) return "";
+  const n = clientesPendientesCal().length + (DB.gcal_borrar || []).length;
+  if (!n) return "";
+  return `
+    <div class="bg-white rounded-xl border border-gray-100 px-4 py-3 flex items-center justify-between gap-3 text-sm">
+      <span>📅 ${n} recordatorio(s) pendiente(s) de enviar a Google Calendar</span>
+      <button onclick="sincronizarManual()" class="btn-brand px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap">Sincronizar</button>
+    </div>`;
+}
+
+/* ==========================================================================
    RENDER PRINCIPAL
    ========================================================================== */
 function tabBtn(id, label) {
@@ -856,6 +1083,7 @@ function render() {
         </div>
         <div class="flex flex-wrap gap-2 text-xs">
           ${eventoInstalar ? `<button onclick="instalarApp()" class="btn-brand px-3 py-2 rounded-lg font-semibold">📲 Instalar app</button>` : ""}
+          <button onclick="abrirModal('ajustes')" class="px-3 py-2 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800">📅 Google Calendar${gcalConfigurado() ? " ✓" : ""}</button>
           <button onclick="exportarDatos()" class="px-3 py-2 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800">⬇ Exportar respaldo</button>
           <label class="px-3 py-2 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 cursor-pointer">
             ⬆ Importar
@@ -869,6 +1097,8 @@ function render() {
         ${tabBtn("clientes", "👤 Clientes")}
         ${tabBtn("iptv", "📺 Paneles<span class=\"hidden sm:inline\">&nbsp;IPTV</span>")}
       </nav>
+
+      ${bannerCalendario()}
 
       <main>${vistas[vistaActual]()}</main>
 
@@ -902,6 +1132,9 @@ async function instalarApp() {
   eventoInstalar = null;
   if (!modalActivo) render();
 }
+
+// Si Google Calendar ya está conectado, se precarga su script para que el primer toque no espere
+if (gcalConfigurado() && navigator.onLine) cargarGIS().catch(() => {});
 
 // Pide al navegador que no borre los datos de la app si se queda sin espacio
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
